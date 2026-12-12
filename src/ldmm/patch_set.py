@@ -37,7 +37,8 @@ def uniform_index_set(m, n, patch_size, overlap):
     This function calculates the top-left corner indices for a sliding window
     approach over a 2D image grid, given the patch size and overlap between patches.
 
-    TODO: Fix and simplify the bounds checking scheme.
+    Corners are placed at 0, stride, 2*stride, ... as long as the patch fits
+    inside the image.
 
     Args:
         m (int): Number of rows in the image.
@@ -50,13 +51,12 @@ def uniform_index_set(m, n, patch_size, overlap):
         the (row, column) indices of the top-left corner of a patch.
     """
     stride = patch_size - overlap
-    # Keep indices in bounds.
-    m = stride * (m // stride) - patch_size
-    n = stride * (n // stride) - patch_size
-    s = (m // stride, n // stride) # Size of the index set
-
-    indices = numpy.vstack(numpy.indices(s).transpose((1, 2, 0))) * stride
-    return indices
+    if stride <= 0:
+        raise ValueError("overlap must be smaller than patch_size")
+    rows = numpy.arange(0, m - patch_size + 1, stride)
+    cols = numpy.arange(0, n - patch_size + 1, stride)
+    row_idx, col_idx = numpy.meshgrid(rows, cols, indexing="ij")
+    return numpy.stack([row_idx.ravel(), col_idx.ravel()], axis=1)
 
 
 def patch_set_operator(image: numpy.ndarray, 
@@ -125,3 +125,5 @@ def patch_set_adjoint_operator(U: numpy.ndarray,
   numpy.add.at(image,
             (global_rows.ravel(), global_cols.ravel()), 
             U.ravel())
+
+  return image

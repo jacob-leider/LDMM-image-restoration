@@ -81,7 +81,7 @@ def LDMM_debug(y, omega,
     bench_writer.write('enforce boundary, patch set construction, graph laplacian construction, coordinate update, image update')
     bench_writer.close()
 
-    plot_psnrs = (gt.all() != None)
+    plot_psnrs = gt is not None
     psnrs = []
            
     # Local PSNR calculator function.
@@ -130,6 +130,10 @@ def LDMM_debug(y, omega,
 
     # Coordinate functions on the manifold.
     U = numpy.zeros((N, patch_size**2))
+    # Buffers for the patch-set operator. P_f_n holds P(f) for the whole outer
+    # iteration; P_scratch is reused for the d update inside the Bregman loop.
+    P_f_n = numpy.zeros((N, patch_size**2))
+    P_scratch = numpy.zeros((N, patch_size**2))
 
     d_n = numpy.zeros((index_set.shape[0], patch_size**2))
 
@@ -137,7 +141,8 @@ def LDMM_debug(y, omega,
     if randomize_unknown_pix:
       f_n = fill_degraded_pixels(y_padded, omega)
     else:
-      f_n = y_padded
+      # Copy: f_n is modified in place below, and y_padded must stay intact.
+      f_n = y_padded.copy()
 
     plt.imshow(f_n, cmap='gray')
     plt.show()
@@ -161,7 +166,7 @@ def LDMM_debug(y, omega,
         t1 = time.time()
         # Save copy of previous iteration
         f_prev = f_n.copy()
-        P_f_n = patch_set(f_n, patch_size, index_set)
+        P_f_n = patch_set_operator(f_n, index_set, (patch_size, patch_size), P_f_n)
         t2 = time.time()
         bench_writer.write(f"{t2 - t1}, ")
         # print(f"\tPatch-set construction: {t2 - t1}s")
@@ -172,7 +177,7 @@ def LDMM_debug(y, omega,
         #     W and W_bar, L                                                   #
         ########################################################################
         t1 = time.time()
-        W, L = sparse_L_ball_tree(P_f_n, k_neighbors=60, sigma_neighbors=20)
+        W, L = selected_nn_algo(P_f_n, k_neighbors=60, sigma_neighbors=20)
         t2 = time.time()
         bench_writer.write(f"{t2 - t1}, ")
         # print(f"\tW, L construction: {t2 - t1}s")
@@ -226,7 +231,7 @@ def LDMM_debug(y, omega,
           f_n[omega == 1] = y_padded[omega == 1]
 
           # Update d_n
-          d_n = d_n + U - patch_set(f_n, patch_size, index_set)
+          d_n = d_n + U - patch_set_operator(f_n, index_set, (patch_size, patch_size), P_scratch)
           t2 = time.time()
           if breg_iter == 3:
             bench_writer.write(f"{t2 - t1}\n")
@@ -240,8 +245,9 @@ def LDMM_debug(y, omega,
             print(f"Converged after {iter + 1} iterations!")
             break
 
-        psnrs.append(psnr(gt, f_n[unpadded_pos]))
-        psnr_writer.write(f"{iter}, {psnrs[-1]}\n")
+        if gt is not None:
+          psnrs.append(psnr(gt, f_n[unpadded_pos]))
+          psnr_writer.write(f"{iter}, {psnrs[-1]}\n")
 
         # Track progress.
         if (iter+1) % iters_before_plotting == 0:
@@ -309,9 +315,9 @@ def LDMM_debug(y, omega,
         bench_writer.close()
         psnr_writer.close()
 
-    if return_with_padding:
+    if pad_initial and not return_with_padding:
       # Get rid of padding.
-      f_n = f_n[stride:m - stride, stride:n-stride]
+      f_n = f_n[unpadded_pos]
 
     if download_results:
       # Compress and download stats.
@@ -385,19 +391,26 @@ def LDMM(y, omega,
                     slice(stride, stride + y.shape[1]))
 
     # Precompute (P^*P)^{-1}
-    p_star_p_inv = p_star_p(m, n, patch_size, overlap)
+    p_star_p_inv = patch_set_contribution_mask(index_set,
+                                               (patch_size, patch_size),
+                                               y_padded.shape)
     p_star_p_inv[p_star_p_inv == 0] = 1
     p_star_p_inv = 1 / p_star_p_inv
 
     # Coordinate functions on the manifold.
     U = numpy.zeros((N, patch_size**2))
+    # Buffers for the patch-set operator. P_f_n holds P(f) for the whole outer
+    # iteration; P_scratch is reused for the d update inside the Bregman loop.
+    P_f_n = numpy.zeros((N, patch_size**2))
+    P_scratch = numpy.zeros((N, patch_size**2))
     d_n = numpy.zeros((index_set.shape[0], patch_size**2))
 
     # Initial guess for the image and bregman parameter.
     if randomize_unknown_pix:
       f_n = fill_degraded_pixels(y_padded, omega)
     else:
-      f_n = y_padded
+      # Copy: f_n is modified in place below, and y_padded must stay intact.
+      f_n = y_padded.copy()
 
     ############################################################################
     # MAIN LOOP                                                                #
@@ -409,14 +422,14 @@ def LDMM(y, omega,
 
         # Save copy of previous iteration
         f_prev = f_n.copy()
-        P_f_n = patch_set(f_n, patch_size, index_set)
+        P_f_n = patch_set_operator(f_n, index_set, (patch_size, patch_size), P_f_n)
 
         ########################################################################
         # Compute weight matrices                                              #
         #                                                                      #
         #     W and W_bar, L                                                   #
         ########################################################################
-        W, L = sparse_L_ball_tree(P_f_n, k_neighbors=60, sigma_neighbors=20)
+        W, L = selected_nn_algo(P_f_n, k_neighbors=60, sigma_neighbors=20)
 
         # ZERO OUT D TO SOLVE FOR U, f (maybe wrong)
         d_n = numpy.zeros((index_set.shape[0], patch_size**2))
@@ -453,7 +466,7 @@ def LDMM(y, omega,
           f_n[omega == 1] = y_padded[omega == 1]
 
           # Update d_n
-          d_n = d_n + U - patch_set(f_n, patch_size, index_set)
+          d_n = d_n + U - patch_set_operator(f_n, index_set, (patch_size, patch_size), P_scratch)
 
         # Convergence check.
         err = numpy.linalg.norm(f_n - f_prev, 'fro') / numpy.linalg.norm(f_prev, 'fro')
@@ -461,8 +474,8 @@ def LDMM(y, omega,
             print(f"Converged after {iter + 1} iterations!")
             break
 
-    if return_with_padding:
+    if pad_initial and not return_with_padding:
       # Get rid of padding.
-      f_n = f_n[stride:m - stride, stride:n-stride]
+      f_n = f_n[unpadded_pos]
 
     return f_n

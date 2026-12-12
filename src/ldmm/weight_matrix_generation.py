@@ -23,7 +23,7 @@ def sparse_L_kd_tree(points, k_neighbors=None, sigma_neighbors=20):
     N = points.shape[0]
 
     if k_neighbors == None:
-      k_neighbors = N
+      k_neighbors = N - 1
 
    # Build a KDTree for efficient nearest-neighbor search
     tree = KDTree(points)
@@ -58,7 +58,7 @@ def sparse_L_ball_tree(points, k_neighbors=None, sigma_neighbors=20):
     N = points.shape[0]
 
     if k_neighbors == None:
-      k_neighbors = N
+      k_neighbors = N - 1
 
     # Build a KDTree for efficient nearest-neighbor search
     tree = BallTree(points, leaf_size=2)
@@ -89,12 +89,17 @@ def sparse_L_annoy(points, k_neighbors=None, sigma_neighbors=20):
     Returns:
         L (numpy.ndarray): NxN matrix in CSR format.
     """
+    try:
+        import annoy
+    except ImportError as e:
+        raise ImportError("sparse_L_annoy requires the 'annoy' package") from e
+
     # Initialize the weight matrix with zeros
     N = points.shape[0]
     t = 100  # Number of trees
 
     if k_neighbors == None:
-      k_neighbors = N
+      k_neighbors = N - 1
 
     # Build the index
     index = annoy.AnnoyIndex(points.shape[1], 'euclidean')
@@ -103,15 +108,15 @@ def sparse_L_annoy(points, k_neighbors=None, sigma_neighbors=20):
     index.build(t)
 
     d_sums = numpy.zeros((N))
-    col_offsets = numpy.zeros((N * k_neighbors))
+    col_offsets = numpy.zeros((N * k_neighbors), dtype=numpy.intp)
     row_offsets = k_neighbors * numpy.arange(N + 1)
     vals = numpy.zeros((N * k_neighbors))
 
     for i in range(N):
       indices, distances = index.get_nns_by_item(i, k_neighbors, include_distances=True)
-      d_sums[i] = numpy.sum(distances)
       distances = numpy.array(distances) / distances[sigma_neighbors]
       distances = numpy.exp(-distances**2)
+      d_sums[i] = numpy.sum(distances)
       col_offsets[i * k_neighbors:(i+1)*k_neighbors] = indices
       vals[i * k_neighbors: (i+1)*k_neighbors] = distances
 
